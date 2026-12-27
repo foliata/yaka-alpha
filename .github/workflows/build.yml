@@ -1,9 +1,10 @@
 name: Build alpha
 
-# foliata/yaka 每次推送都会更新 build.json，这里构建其中的提交并发布
+# 取 foliata/yaka 最近一次通过 Alpha 检查的推送，有变化就构建并发布。
+# 手动运行总会重新构建。
 on:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -13,7 +14,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  find:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      branch: ${{ steps.latest.outputs.branch }}
+      commit: ${{ steps.latest.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Find the latest checked push
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash find.sh
+
+  # Branch code only runs here, with read access.
   build:
+    needs: find
+    if: needs.find.outputs.commit != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -21,35 +43,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - name: Read the requested commit
-        id: request
-        run: |
-          commit=$(jq -r .commit build.json)
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "LABEL=$(jq -r '.branch + "@" + .commit[:7]' build.json)" >> "$GITHUB_ENV"
-      - uses: actions/checkout@v4
-        with:
           repository: foliata/yaka
-          ref: ${{ steps.request.outputs.commit }}
-          path: yaka
+          ref: ${{ needs.find.outputs.commit }}
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
-          go-version-file: yaka/go.mod
-          cache-dependency-path: yaka/go.sum
-      - run: go run ./cmd/site -alpha "$LABEL"
-        working-directory: yaka
+          go-version-file: go.mod
+      - env:
+          BRANCH: ${{ needs.find.outputs.branch }}
+          COMMIT: ${{ needs.find.outputs.commit }}
+        run: go run ./cmd/site -alpha "$BRANCH@${COMMIT::7}"
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: yaka/dist
+          path: dist
           retention-days: 1
 
   deploy:
-    needs: build
+    needs: [find, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
+      contents: write
       pages: write
       id-token: write
     environment:
@@ -59,3 +73,9 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - uses: actions/checkout@v4
+      - name: Record the published commit
+        env:
+          BRANCH: ${{ needs.find.outputs.branch }}
+          COMMIT: ${{ needs.find.outputs.commit }}
+        run: bash record.sh
