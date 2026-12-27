@@ -1,0 +1,61 @@
+name: Build alpha
+
+# foliata/yaka 每次推送都会更新 build.json，这里构建其中的提交并发布
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read the requested commit
+        id: request
+        run: |
+          commit=$(jq -r .commit build.json)
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "LABEL=$(jq -r '.branch + "@" + .commit[:7]' build.json)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          repository: foliata/yaka
+          ref: ${{ steps.request.outputs.commit }}
+          path: yaka
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: yaka/go.mod
+          cache-dependency-path: yaka/go.sum
+      - run: go run ./cmd/site -alpha "$LABEL"
+        working-directory: yaka
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: yaka/dist
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
